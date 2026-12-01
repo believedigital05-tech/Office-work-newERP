@@ -16,6 +16,7 @@ import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import IconButton from '@mui/material/IconButton';
 import Tooltip from '@mui/material/Tooltip';
+import Checkbox from '@mui/material/Checkbox';
 import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 import RestoreIcon from '@mui/icons-material/Restore';
@@ -47,6 +48,9 @@ export default function DisposedFilesPage() {
   const [viewOpen, setViewOpen] = useState(false);
   const [viewFileId, setViewFileId] = useState<string | null>(null);
   const [restoreDialog, setRestoreDialog] = useState<{ open: boolean; file: ArchivedFile | null }>({ open: false, file: null });
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkRestoreOpen, setBulkRestoreOpen] = useState(false);
+  const [bulkRestoring, setBulkRestoring] = useState(false);
 
   const loadFiles = useCallback(async () => {
     setLoading(true);
@@ -90,11 +94,56 @@ export default function DisposedFilesPage() {
     loadFiles();
   }
 
+  function toggleSelect(id: string) {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    if (selected.size === pagedFiles.length) setSelected(new Set());
+    else setSelected(new Set(pagedFiles.map(f => f.id)));
+  }
+
+  async function handleBulkRestore() {
+    setBulkRestoring(true);
+    try {
+      for (const id of Array.from(selected)) {
+        const file = files.find(f => f.id === id);
+        if (!file) continue;
+        await supabase.from('physical_files').update({
+          status: 'available',
+          archived_at: null,
+          archived_by: null,
+          archive_reason: null,
+          retention_rule_id: null,
+          retention_rule_name: null,
+          updated_by: user?.id,
+          updated_at: new Date().toISOString(),
+        }).eq('id', id);
+        await logAudit({ action: 'RESTORE', module: 'shredder', record_id: id, record_display: file.file_name }, user?.id, profile?.full_name);
+      }
+      setBulkRestoreOpen(false);
+      setSelected(new Set());
+      loadFiles();
+    } finally {
+      setBulkRestoring(false);
+    }
+  }
+
   return (
     <Box>
       <PageHeader
         title="Archive History"
         subtitle={`${filtered.length} archived file${filtered.length !== 1 ? 's' : ''}`}
+        action={canEdit && selected.size > 0 ? (
+          <Button variant="contained" color="success" startIcon={<RestoreIcon />} onClick={() => setBulkRestoreOpen(true)}>
+            Restore {selected.size} file{selected.size > 1 ? 's' : ''}
+          </Button>
+        ) : undefined}
       />
 
       <Alert severity="info" sx={{ mb: 2 }}>
@@ -120,6 +169,13 @@ export default function DisposedFilesPage() {
           <Table size="small" sx={{ minWidth: 1200 }}>
             <TableHead>
               <TableRow>
+                <TableCell padding="checkbox">
+                  <Checkbox
+                    indeterminate={selected.size > 0 && selected.size < pagedFiles.length}
+                    checked={pagedFiles.length > 0 && selected.size === pagedFiles.length}
+                    onChange={toggleSelectAll}
+                  />
+                </TableCell>
                 <TableCell>File ID</TableCell>
                 <TableCell>File Name</TableCell>
                 <TableCell>File Number</TableCell>
@@ -142,6 +198,9 @@ export default function DisposedFilesPage() {
                 <TableRow><TableCell colSpan={13} align="center" sx={{ py: 4 }}><Typography color="text.secondary">No archived files found</Typography></TableCell></TableRow>
               ) : pagedFiles.map(f => (
                 <TableRow key={f.id} hover sx={{ cursor: 'pointer' }} onClick={() => { setViewFileId(f.id); setViewOpen(true); }}>
+                  <TableCell padding="checkbox" onClick={(e) => { e.stopPropagation(); toggleSelect(f.id); }}>
+                    <Checkbox checked={selected.has(f.id)} />
+                  </TableCell>
                   <TableCell><Typography variant="body2" fontWeight={600} color="primary.main">{f.file_id}</Typography></TableCell>
                   <TableCell><Typography variant="body2" fontWeight={500}>{f.file_name}</Typography></TableCell>
                   <TableCell><Typography variant="body2">{f.file_number || '-'}</Typography></TableCell>
@@ -175,6 +234,19 @@ export default function DisposedFilesPage() {
       </Paper>
 
       <FileViewDialog open={viewOpen} fileId={viewFileId} onClose={() => setViewOpen(false)} />
+
+      <Dialog open={bulkRestoreOpen} onClose={() => setBulkRestoreOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>Bulk Restore Archived Files</DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="info">
+            Restore {selected.size} archived file{selected.size > 1 ? 's' : ''} back to active status? They will reappear in all active lists with their original data and movement history intact.
+          </Alert>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setBulkRestoreOpen(false)}>Cancel</Button>
+          <Button onClick={handleBulkRestore} variant="contained" color="success" disabled={bulkRestoring} startIcon={bulkRestoring ? <CircularProgress size={16} color="inherit" /> : <RestoreIcon />}>Restore All</Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={restoreDialog.open} onClose={() => setRestoreDialog({ open: false, file: null })} maxWidth="xs" fullWidth>
         <DialogTitle>Restore Archived File</DialogTitle>

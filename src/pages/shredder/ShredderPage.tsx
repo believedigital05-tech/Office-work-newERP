@@ -246,6 +246,36 @@ export default function ShredderPage() {
     loadArchivedFiles();
   }
 
+  const [bulkRestoreOpen, setBulkRestoreOpen] = useState(false);
+  const [bulkRestoring, setBulkRestoring] = useState(false);
+
+  async function handleBulkRestore() {
+    setBulkRestoring(true);
+    try {
+      for (const id of Array.from(selected)) {
+        const file = archivedFiles.find(f => f.id === id);
+        if (!file) continue;
+        await supabase.from('physical_files').update({
+          status: 'available',
+          archived_at: null,
+          archived_by: null,
+          archive_reason: null,
+          retention_rule_id: null,
+          retention_rule_name: null,
+          updated_by: user?.id,
+          updated_at: new Date().toISOString(),
+        }).eq('id', id);
+        await logAudit({ action: 'RESTORE', module: 'shredder', record_id: id, record_display: file.file_name }, user?.id, profile?.full_name);
+      }
+      setBulkRestoreOpen(false);
+      setSelected(new Set());
+      loadFiles();
+      loadArchivedFiles();
+    } finally {
+      setBulkRestoring(false);
+    }
+  }
+
   function openRuleDialog(rule: RetentionRule | null) {
     setEditRule(rule);
     if (rule) {
@@ -298,6 +328,11 @@ export default function ShredderPage() {
                 Archive {selected.size} file{selected.size > 1 ? 's' : ''}
               </Button>
             )}
+            {tab === 2 && selected.size > 0 && (
+              <Button startIcon={<RestoreIcon />} variant="contained" color="success" onClick={() => setBulkRestoreOpen(true)}>
+                Restore {selected.size} file{selected.size > 1 ? 's' : ''}
+              </Button>
+            )}
           </Stack>
         ) : undefined}
       />
@@ -342,7 +377,7 @@ export default function ShredderPage() {
           <Table size="small" sx={{ minWidth: tab === 2 ? 1200 : 1000 }}>
             <TableHead>
               <TableRow>
-                {canEdit && tab === 0 && (
+                {canEdit && (tab === 0 || tab === 2) && (
                   <TableCell padding="checkbox">
                     <Checkbox
                       indeterminate={selected.size > 0 && selected.size < pagedFiles.length}
@@ -364,7 +399,7 @@ export default function ShredderPage() {
                 </Typography></TableCell></TableRow>
               ) : pagedFiles.map(f => (
                 <TableRow key={f.id} hover sx={{ cursor: 'pointer' }} onClick={() => { setViewFileId(f.id); setViewOpen(true); }}>
-                  {canEdit && tab === 0 && (
+                  {canEdit && (tab === 0 || tab === 2) && (
                     <TableCell padding="checkbox" onClick={(e) => { e.stopPropagation(); toggleSelect(f.id); }}>
                       <Checkbox checked={selected.has(f.id)} />
                     </TableCell>
@@ -487,6 +522,19 @@ export default function ShredderPage() {
         <DialogActions>
           <Button onClick={() => setRestoreDialog({ open: false, file: null })}>Cancel</Button>
           <Button onClick={handleRestore} variant="contained" color="success" startIcon={<RestoreIcon />}>Restore</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={bulkRestoreOpen} onClose={() => setBulkRestoreOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>Bulk Restore Archived Files</DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="info">
+            Restore {selected.size} archived file{selected.size > 1 ? 's' : ''} back to active status? They will reappear in all active lists with their original data and movement history intact.
+          </Alert>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setBulkRestoreOpen(false)}>Cancel</Button>
+          <Button onClick={handleBulkRestore} variant="contained" color="success" disabled={bulkRestoring} startIcon={bulkRestoring ? <CircularProgress size={16} color="inherit" /> : <RestoreIcon />}>Restore All</Button>
         </DialogActions>
       </Dialog>
 

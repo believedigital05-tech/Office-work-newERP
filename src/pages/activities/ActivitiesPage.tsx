@@ -44,6 +44,10 @@ import ScheduleIcon from '@mui/icons-material/Schedule';
 import PersonIcon from '@mui/icons-material/Person';
 import BusinessIcon from '@mui/icons-material/Business';
 import MinimizeIcon from '@mui/icons-material/Minimize';
+import VisibilityIcon from '@mui/icons-material/Visibility';
+import CheckBoxIcon from '@mui/icons-material/CheckBox';
+import Checkbox from '@mui/material/Checkbox';
+import Divider from '@mui/material/Divider';
 import { supabase } from '../../lib/supabase';
 import type { Activity, Client, Employee, ActivityType } from '../../types';
 import PageHeader from '../../components/common/PageHeader';
@@ -80,6 +84,13 @@ export default function ActivitiesPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [viewMode, setViewMode] = useState<ViewMode>(() => (localStorage.getItem('activitiesViewMode') as ViewMode) || 'table');
+  const [viewActivity, setViewActivity] = useState<Activity | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkForm, setBulkForm] = useState<{ status: string; priority: string; assigned_employee_id: string }>({ status: '', priority: '', assigned_employee_id: '' });
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState('');
+  const [bulkNotice, setBulkNotice] = useState('');
   const { minimize, remove } = useMinimize();
   const [dialogMinimized, setDialogMinimized] = useState(false);
   const defaultForm = { title: '', activity_type_id: '', client_id: '', assigned_employee_id: '', priority: 'medium', status: 'not_started', start_date: '', due_date: '', completion_date: '', notes: '', reminder_date: '' };
@@ -169,6 +180,49 @@ export default function ActivitiesPage() {
     loadActivities();
   }
 
+  function toggleSelect(id: string) {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    if (selected.size === activities.length) setSelected(new Set());
+    else setSelected(new Set(activities.map(a => a.id)));
+  }
+
+  async function handleBulkSave() {
+    if (!bulkForm.status && !bulkForm.priority && !bulkForm.assigned_employee_id) { setBulkError('Choose at least one field to update.'); return; }
+    setBulkBusy(true); setBulkError('');
+    try {
+      const patch: Record<string, unknown> = { updated_by: user?.id, updated_at: new Date().toISOString() };
+      if (bulkForm.status) {
+        patch.status = bulkForm.status;
+        if (bulkForm.status === 'completed') patch.completion_date = new Date().toISOString().split('T')[0];
+      }
+      if (bulkForm.priority) patch.priority = bulkForm.priority;
+      if (bulkForm.assigned_employee_id) patch.assigned_employee_id = bulkForm.assigned_employee_id;
+      const ids = Array.from(selected);
+      for (const id of ids) {
+        await supabase.from('activities').update(patch).eq('id', id);
+        const act = activities.find(a => a.id === id);
+        await logAudit({ action: 'BULK_UPDATE', module: 'activities', record_id: id, record_display: act?.title ?? id }, user?.id, profile?.full_name);
+      }
+      setBulkNotice(`Updated ${ids.length} activit${ids.length > 1 ? 'ies' : 'y'}.`);
+      setBulkOpen(false);
+      setBulkForm({ status: '', priority: '', assigned_employee_id: '' });
+      setSelected(new Set());
+      loadActivities();
+    } catch (err: unknown) {
+      setBulkError(err instanceof Error ? err.message : 'Bulk update failed');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   async function handleDelete(reason?: string) {
     if (!deleteDialog.activity) return;
     await supabase.from('activities').update({ is_deleted: true, deleted_at: new Date().toISOString(), deleted_by: user?.id, delete_reason: reason }).eq('id', deleteDialog.activity.id);
@@ -206,6 +260,27 @@ export default function ActivitiesPage() {
         </Stack>
       </Paper>
 
+      {bulkNotice && <Alert severity="success" sx={{ mb: 2 }} onClose={() => setBulkNotice('')}>{bulkNotice}</Alert>}
+
+      {!isMobile && canEdit && activities.length > 0 && (
+        <Paper sx={{ mb: 2, p: 1.5, px: 2 }}>
+          <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Checkbox
+              indeterminate={selected.size > 0 && selected.size < activities.length}
+              checked={activities.length > 0 && selected.size === activities.length}
+              onChange={toggleSelectAll}
+              size="small"
+            />
+            <Typography variant="body2">Select all on page</Typography>
+            {selected.size > 0 && (
+              <Button size="small" variant="contained" startIcon={<CheckBoxIcon />} onClick={() => { setBulkError(''); setBulkOpen(true); }}>
+                Bulk Edit {selected.size}
+              </Button>
+            )}
+          </Stack>
+        </Paper>
+      )}
+
       {isMobile ? (
         <Box>
           {loading ? <Box display="flex" justifyContent="center" py={4}><CircularProgress /></Box>
@@ -230,6 +305,7 @@ export default function ActivitiesPage() {
                   </CardContent>
                   {canEdit && (
                     <CardActions sx={{ pt: 0, px: 2, pb: 1 }}>
+                      <IconButton size="small" onClick={() => setViewActivity(a)}><VisibilityIcon fontSize="small" /></IconButton>
                       {a.status !== 'completed' && a.status !== 'cancelled' && <IconButton size="small" color="success" onClick={() => markComplete(a)}><CheckCircleIcon fontSize="small" /></IconButton>}
                       <IconButton size="small" onClick={() => openEdit(a)}><EditIcon fontSize="small" /></IconButton>
                       {profile?.role === 'admin' && <IconButton size="small" color="error" onClick={() => setDeleteDialog({ open: true, activity: a })}><DeleteIcon fontSize="small" /></IconButton>}
@@ -294,6 +370,7 @@ export default function ActivitiesPage() {
                         </CardContent>
                         {canEdit && (
                           <CardActions sx={{ pt: 0, px: 2, pb: 1.5 }}>
+                            <Button size="small" startIcon={<VisibilityIcon />} onClick={() => setViewActivity(a)}>View</Button>
                             {a.status !== 'completed' && a.status !== 'cancelled' && <Button size="small" color="success" startIcon={<CheckCircleIcon />} onClick={() => markComplete(a)}>Complete</Button>}
                             <Box sx={{ flex: 1 }} />
                             <IconButton size="small" onClick={() => openEdit(a)}><EditIcon fontSize="small" /></IconButton>
@@ -335,6 +412,7 @@ export default function ActivitiesPage() {
                       <StatusChip status={a.priority} />
                       {canEdit && (
                         <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'flex', gap: 0.5 }}>
+                          <IconButton size="small" onClick={() => setViewActivity(a)}><VisibilityIcon sx={{ fontSize: 16 }} /></IconButton>
                           {a.status !== 'completed' && a.status !== 'cancelled' && <IconButton size="small" color="success" onClick={() => markComplete(a)}><CheckCircleIcon sx={{ fontSize: 16 }} /></IconButton>}
                           <IconButton size="small" onClick={() => openEdit(a)}><EditIcon sx={{ fontSize: 16 }} /></IconButton>
                           {profile?.role === 'admin' && <IconButton size="small" color="error" onClick={() => setDeleteDialog({ open: true, activity: a })}><DeleteIcon sx={{ fontSize: 16 }} /></IconButton>}
@@ -353,6 +431,13 @@ export default function ActivitiesPage() {
             <Table size="small" sx={{ minWidth: 900 }}>
               <TableHead>
                 <TableRow>
+                  <TableCell padding="checkbox">
+                    <Checkbox
+                      indeterminate={selected.size > 0 && selected.size < activities.length}
+                      checked={activities.length > 0 && selected.size === activities.length}
+                      onChange={toggleSelectAll}
+                    />
+                  </TableCell>
                   <TableCell>ID</TableCell>
                   <TableCell>Title</TableCell>
                   <TableCell>Client</TableCell>
@@ -371,6 +456,9 @@ export default function ActivitiesPage() {
                     const isOverdue = a.due_date && isPast(new Date(a.due_date)) && a.status !== 'completed' && a.status !== 'cancelled';
                     return (
                       <TableRow key={a.id} hover sx={{ bgcolor: isOverdue ? 'error.50' : undefined }}>
+                        <TableCell padding="checkbox" onClick={(e) => { e.stopPropagation(); toggleSelect(a.id); }}>
+                          <Checkbox checked={selected.has(a.id)} />
+                        </TableCell>
                         <TableCell><Typography variant="body2" fontWeight={600} color="primary.main">{a.activity_id}</Typography></TableCell>
                         <TableCell><Typography variant="body2" fontWeight={500}>{a.title}</Typography>{a.notes && <Typography variant="caption" color="text.secondary" noWrap>{a.notes.substring(0, 40)}</Typography>}</TableCell>
                         <TableCell><Typography variant="body2">{(a.client as { client_name: string } | undefined)?.client_name ?? '-'}</Typography></TableCell>
@@ -381,6 +469,7 @@ export default function ActivitiesPage() {
                         <TableCell><StatusChip status={a.status} /></TableCell>
                         {canEdit && (
                           <TableCell align="right">
+                            <Tooltip title="View Details"><IconButton size="small" onClick={() => setViewActivity(a)}><VisibilityIcon fontSize="small" /></IconButton></Tooltip>
                             {a.status !== 'completed' && a.status !== 'cancelled' && <Tooltip title="Mark Complete"><IconButton size="small" color="success" onClick={() => markComplete(a)}><CheckCircleIcon fontSize="small" /></IconButton></Tooltip>}
                             <Tooltip title="Edit"><IconButton size="small" onClick={() => openEdit(a)}><EditIcon fontSize="small" /></IconButton></Tooltip>
                             {profile?.role === 'admin' && <Tooltip title="Delete"><IconButton size="small" color="error" onClick={() => setDeleteDialog({ open: true, activity: a })}><DeleteIcon fontSize="small" /></IconButton></Tooltip>}
@@ -427,6 +516,71 @@ export default function ActivitiesPage() {
       </Dialog>
 
       <ConfirmDialog open={deleteDialog.open} title="Delete Activity" message={`Delete activity "${deleteDialog.activity?.title}"?`} requireReason onConfirm={handleDelete} onCancel={() => setDeleteDialog({ open: false, activity: null })} />
+
+      <Dialog open={viewActivity !== null} onClose={() => setViewActivity(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>Activity Details</DialogTitle>
+        <DialogContent dividers>
+          {viewActivity && (
+            <>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+                <Typography variant="h6" fontWeight={600}>{viewActivity.title}</Typography>
+                <StatusChip status={viewActivity.status} />
+              </Box>
+              <Divider sx={{ mb: 2 }} />
+              <Grid container spacing={2}>
+                <Grid size={{ xs: 12, sm: 6 }}><Typography variant="caption" color="text.secondary">Activity ID</Typography><Typography variant="body2" fontWeight={500}>{viewActivity.activity_id}</Typography></Grid>
+                <Grid size={{ xs: 12, sm: 6 }}><Typography variant="caption" color="text.secondary">Activity Type</Typography><Typography variant="body2" fontWeight={500}>{(viewActivity.activity_type as { name: string } | undefined)?.name ?? '-'}</Typography></Grid>
+                <Grid size={{ xs: 12, sm: 6 }}><Typography variant="caption" color="text.secondary">Client</Typography><Typography variant="body2" fontWeight={500}>{(viewActivity.client as { client_name: string } | undefined)?.client_name ?? '-'}</Typography></Grid>
+                <Grid size={{ xs: 12, sm: 6 }}><Typography variant="caption" color="text.secondary">Assigned To</Typography><Typography variant="body2" fontWeight={500}>{(viewActivity.assigned_employee as { full_name: string } | undefined)?.full_name ?? 'Unassigned'}</Typography></Grid>
+                <Grid size={{ xs: 12, sm: 4 }}><Typography variant="caption" color="text.secondary">Priority</Typography><Box><StatusChip status={viewActivity.priority} /></Box></Grid>
+                <Grid size={{ xs: 12, sm: 4 }}><Typography variant="caption" color="text.secondary">Start Date</Typography><Typography variant="body2" fontWeight={500}>{viewActivity.start_date ? format(new Date(viewActivity.start_date), 'dd MMM yyyy') : '-'}</Typography></Grid>
+                <Grid size={{ xs: 12, sm: 4 }}><Typography variant="caption" color="text.secondary">Due Date</Typography><Typography variant="body2" fontWeight={500}>{viewActivity.due_date ? format(new Date(viewActivity.due_date), 'dd MMM yyyy') : '-'}</Typography></Grid>
+                <Grid size={{ xs: 12, sm: 6 }}><Typography variant="caption" color="text.secondary">Reminder Date</Typography><Typography variant="body2" fontWeight={500}>{viewActivity.reminder_date ? format(new Date(viewActivity.reminder_date), 'dd MMM yyyy') : '-'}</Typography></Grid>
+                <Grid size={{ xs: 12, sm: 6 }}><Typography variant="caption" color="text.secondary">Completion Date</Typography><Typography variant="body2" fontWeight={500}>{viewActivity.completion_date ? format(new Date(viewActivity.completion_date), 'dd MMM yyyy') : '-'}</Typography></Grid>
+                <Grid size={12}><Typography variant="caption" color="text.secondary">Notes</Typography><Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{viewActivity.notes || '-'}</Typography></Grid>
+              </Grid>
+            </>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setViewActivity(null)}>Close</Button>
+          <Button onClick={() => { const a = viewActivity; setViewActivity(null); openEdit(a); }} variant="contained" startIcon={<EditIcon />}>Edit</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={bulkOpen} onClose={() => setBulkOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>Bulk Edit {selected.size} Activit{selected.size > 1 ? 'ies' : 'y'}</DialogTitle>
+        <DialogContent dividers>
+          {bulkError && <Alert severity="error" sx={{ mb: 2 }}>{bulkError}</Alert>}
+          <Alert severity="info" sx={{ mb: 2 }}>
+            Only the fields you set below will be changed. Leave a field as "No change" to keep each activity's existing value.
+          </Alert>
+          <Grid container spacing={2}>
+            <Grid size={12}>
+              <TextField select label="Status" value={bulkForm.status} onChange={e => setBulkForm(p => ({ ...p, status: e.target.value }))} fullWidth size="small">
+                <MenuItem value="">-- No change --</MenuItem>
+                {STATUS_OPTS.filter(s => s !== 'all').map(s => <MenuItem key={s} value={s}>{s.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}</MenuItem>)}
+              </TextField>
+            </Grid>
+            <Grid size={12}>
+              <TextField select label="Priority" value={bulkForm.priority} onChange={e => setBulkForm(p => ({ ...p, priority: e.target.value }))} fullWidth size="small">
+                <MenuItem value="">-- No change --</MenuItem>
+                {PRIORITY_OPTS.map(p => <MenuItem key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</MenuItem>)}
+              </TextField>
+            </Grid>
+            <Grid size={12}>
+              <TextField select label="Assigned To" value={bulkForm.assigned_employee_id} onChange={e => setBulkForm(p => ({ ...p, assigned_employee_id: e.target.value }))} fullWidth size="small">
+                <MenuItem value="">-- No change --</MenuItem>
+                {employees.map(e => <MenuItem key={e.id} value={e.id}>{e.full_name}</MenuItem>)}
+              </TextField>
+            </Grid>
+          </Grid>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setBulkOpen(false)}>Cancel</Button>
+          <Button onClick={handleBulkSave} variant="contained" disabled={bulkBusy} startIcon={bulkBusy ? <CircularProgress size={16} color="inherit" /> : undefined}>Apply to {selected.size}</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }
